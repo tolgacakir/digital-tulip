@@ -1,0 +1,710 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tulip</title>
+  <style>
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #110810;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="scene"></canvas>
+
+  <script>
+    (() => {
+      const canvas = document.getElementById('scene');
+      const ctx = canvas.getContext('2d', { alpha: false });
+
+      let W = 0;
+      let H = 0;
+      let dpr = 1;
+
+      // Smooth pointer state in normalized [-1, 1] space
+      const pointer = {
+        targetX: 0,
+        targetY: 0,
+        x: 0,
+        y: 0,
+        screenX: -9999,
+        screenY: -9999,
+        smoothScreenX: -9999,
+        smoothScreenY: -9999,
+        active: false,
+        proximity: 0,
+        targetProximity: 0
+      };
+
+      // Floating warm bokeh & pollen motes
+      const motes = [];
+      const MOTE_COUNT = 54;
+
+      function createMote(randomY = true) {
+        const isWarmGold = Math.random() < 0.35;
+        return {
+          x: Math.random() * W,
+          y: randomY ? Math.random() * H : H + 20 + Math.random() * 80,
+          vx: (Math.random() - 0.5) * 0.18,
+          vy: -(0.12 + Math.random() * 0.28),
+          r: 1.0 + Math.random() * 2.8,
+          baseAlpha: 0.14 + Math.random() * 0.42,
+          phase: Math.random() * Math.PI * 2,
+          speed: 0.008 + Math.random() * 0.016,
+          depth: 0.3 + Math.random() * 0.9,
+          hue: isWarmGold
+            ? { r: 255, g: 214, b: 170 }
+            : (Math.random() < 0.5
+              ? { r: 255, g: 145, b: 180 }
+              : { r: 245, g: 95, b: 138 })
+        };
+      }
+
+      function resize() {
+        dpr = Math.min(window.devicePixelRatio || 1, 2);
+        W = window.innerWidth;
+        H = window.innerHeight;
+        canvas.width = Math.floor(W * dpr);
+        canvas.height = Math.floor(H * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        if (motes.length === 0) {
+          for (let i = 0; i < MOTE_COUNT; i++) {
+            motes.push(createMote(true));
+          }
+        }
+      }
+
+      window.addEventListener('resize', resize);
+      resize();
+
+      function updatePointer(clientX, clientY) {
+        pointer.active = true;
+        pointer.screenX = clientX;
+        pointer.screenY = clientY;
+        if (pointer.smoothScreenX < -5000) {
+          pointer.smoothScreenX = clientX;
+          pointer.smoothScreenY = clientY;
+        }
+        pointer.targetX = (clientX / W) * 2 - 1;
+        pointer.targetY = (clientY / H) * 2 - 1;
+      }
+
+      window.addEventListener('pointermove', (e) => {
+        updatePointer(e.clientX, e.clientY);
+      }, { passive: true });
+
+      window.addEventListener('pointerleave', () => {
+        pointer.active = false;
+        pointer.targetX = 0;
+        pointer.targetY = 0;
+        pointer.targetProximity = 0;
+      });
+
+      window.addEventListener('touchmove', (e) => {
+        if (e.touches && e.touches.length > 0) {
+          updatePointer(e.touches[0].clientX, e.touches[0].clientY);
+        }
+      }, { passive: true });
+
+      window.addEventListener('touchend', () => {
+        pointer.active = false;
+        pointer.targetX = 0;
+        pointer.targetY = 0;
+        pointer.targetProximity = 0;
+      });
+
+      function cubicPoint(p0, p1, p2, p3, t) {
+        const mt = 1 - t;
+        const mt2 = mt * mt;
+        const t2 = t * t;
+        return {
+          x: mt2 * mt * p0.x + 3 * mt2 * t * p1.x + 3 * mt * t2 * p2.x + t2 * t * p3.x,
+          y: mt2 * mt * p0.y + 3 * mt2 * t * p1.y + 3 * mt * t2 * p2.y + t2 * t * p3.y
+        };
+      }
+
+      function easeOutCubic(t) {
+        return 1 - Math.pow(1 - t, 3);
+      }
+
+      function drawPetal({
+        length,
+        width,
+        tilt = 0,
+        curve = 0,
+        baseOffsetX = 0,
+        baseOffsetY = 0,
+        colors,
+        rimColor,
+        rimSide = 0,
+        opacity = 1,
+        veinAlpha = 0.08,
+        glowIntensity = 0
+      }) {
+        ctx.save();
+        ctx.translate(baseOffsetX, baseOffsetY);
+        ctx.rotate(tilt);
+        ctx.globalAlpha = opacity;
+
+        const w = width;
+        const h = length;
+        const tipX = curve * w * 0.65;
+        const tipY = -h;
+
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.bezierCurveTo(
+          -w * 0.72 + curve * w * 0.08, -h * 0.22,
+          -w * 0.86 + curve * w * 0.35, -h * 0.72,
+          tipX, tipY
+        );
+        ctx.bezierCurveTo(
+          w * 0.86 + curve * w * 0.35, -h * 0.72,
+          w * 0.72 + curve * w * 0.08, -h * 0.22,
+          0, 0
+        );
+        ctx.closePath();
+
+        const grad = ctx.createLinearGradient(0, 6, tipX * 0.5, -h);
+        colors.forEach(([stop, col]) => grad.addColorStop(stop, col));
+        ctx.fillStyle = grad;
+        ctx.fill();
+
+        if (glowIntensity > 0.001) {
+          const innerGlow = ctx.createRadialGradient(0, -h * 0.28, h * 0.02, 0, -h * 0.38, h * 0.65);
+          innerGlow.addColorStop(0, `rgba(255, 195, 165, ${0.22 * glowIntensity})`);
+          innerGlow.addColorStop(0.5, `rgba(255, 115, 155, ${0.1 * glowIntensity})`);
+          innerGlow.addColorStop(1, 'rgba(255, 115, 155, 0)');
+          ctx.fillStyle = innerGlow;
+          ctx.fill();
+        }
+
+        if (veinAlpha > 0) {
+          ctx.save();
+          ctx.clip();
+          ctx.strokeStyle = `rgba(255, 228, 236, ${veinAlpha})`;
+          ctx.lineWidth = Math.max(0.8, w * 0.012);
+          for (let i = -2; i <= 2; i++) {
+            const spread = i * 0.22;
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.bezierCurveTo(
+              spread * w * 0.9, -h * 0.3,
+              spread * w * 0.85 + curve * w * 0.3, -h * 0.68,
+              tipX + spread * w * 0.08, tipY + h * 0.04
+            );
+            ctx.stroke();
+          }
+
+          if (rimColor) {
+            ctx.strokeStyle = rimColor;
+            ctx.lineWidth = Math.max(1.2, w * 0.026);
+            ctx.beginPath();
+            if (rimSide <= 0) {
+              ctx.moveTo(0, -h * 0.06);
+              ctx.bezierCurveTo(
+                -w * 0.72 + curve * w * 0.08, -h * 0.22,
+                -w * 0.86 + curve * w * 0.35, -h * 0.72,
+                tipX, tipY
+              );
+            }
+            if (rimSide >= 0) {
+              ctx.moveTo(0, -h * 0.06);
+              ctx.bezierCurveTo(
+                w * 0.72 + curve * w * 0.08, -h * 0.22,
+                w * 0.86 + curve * w * 0.35, -h * 0.72,
+                tipX, tipY
+              );
+            }
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+
+        ctx.restore();
+      }
+
+      function drawLeaf({
+        baseX,
+        baseY,
+        side,
+        length,
+        width,
+        angle,
+        sway,
+        highlightAmount
+      }) {
+        ctx.save();
+        ctx.translate(baseX, baseY);
+        ctx.rotate(angle + sway);
+
+        const s = side;
+        const tipX = s * length * 0.42;
+        const tipY = -length;
+
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.bezierCurveTo(
+          s * width * 1.15, -length * 0.28,
+          s * width * 0.92, -length * 0.72,
+          tipX, tipY
+        );
+        ctx.bezierCurveTo(
+          s * width * 0.16, -length * 0.65,
+          -s * width * 0.12, -length * 0.22,
+          0, 0
+        );
+        ctx.closePath();
+
+        const grad = ctx.createLinearGradient(0, 0, tipX, tipY);
+        grad.addColorStop(0, '#12261e');
+        grad.addColorStop(0.45, '#1e4234');
+        grad.addColorStop(0.82, '#2d5e49');
+        grad.addColorStop(1, '#467d64');
+        ctx.fillStyle = grad;
+        ctx.fill();
+
+        ctx.save();
+        ctx.clip();
+        const bounce = ctx.createLinearGradient(tipX, tipY, 0, 0);
+        bounce.addColorStop(0, `rgba(255, 140, 175, ${0.18 + highlightAmount * 0.12})`);
+        bounce.addColorStop(0.55, 'rgba(255, 120, 160, 0.03)');
+        bounce.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = bounce;
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.quadraticCurveTo(s * width * 0.48, -length * 0.5, tipX, tipY);
+        ctx.strokeStyle = 'rgba(150, 215, 185, 0.14)';
+        ctx.lineWidth = Math.max(1, width * 0.03);
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.restore();
+      }
+
+      const startTime = performance.now();
+
+      function render(now) {
+        const elapsed = (now - startTime) * 0.001;
+        const intro = easeOutCubic(Math.min(1, elapsed / 2.0));
+
+        pointer.x += (pointer.targetX - pointer.x) * 0.045;
+        pointer.y += (pointer.targetY - pointer.y) * 0.045;
+
+        if (pointer.active) {
+          pointer.smoothScreenX += (pointer.screenX - pointer.smoothScreenX) * 0.06;
+          pointer.smoothScreenY += (pointer.screenY - pointer.smoothScreenY) * 0.06;
+        }
+
+        const minDim = Math.min(W, H);
+        const scale = Math.max(0.55, Math.min(1.45, minDim / 780));
+
+        const breeze = Math.sin(elapsed * 0.85) * 0.022 + Math.sin(elapsed * 0.37) * 0.012;
+        const breath = 0.5 + 0.5 * Math.sin(elapsed * 1.15);
+
+        const stemBaseX = W * 0.5 - pointer.x * 10 * scale;
+        const stemBaseY = H + 26 * scale;
+
+        const bloomCenterBaseX = W * 0.5;
+        const bloomCenterBaseY = H * 0.44;
+
+        if (pointer.active) {
+          const dx = pointer.screenX - bloomCenterBaseX;
+          const dy = pointer.screenY - bloomCenterBaseY;
+          const dist = Math.hypot(dx, dy);
+          const radius = Math.max(220, minDim * 0.42);
+          pointer.targetProximity = Math.max(0, 1 - dist / radius);
+        } else {
+          pointer.targetProximity = 0;
+        }
+        pointer.proximity += (pointer.targetProximity - pointer.proximity) * 0.045;
+
+        // 1. Warm night background
+        const bgGrad = ctx.createRadialGradient(
+          W * 0.5 + pointer.x * 38,
+          H * 0.42 + pointer.y * 28,
+          minDim * 0.04,
+          W * 0.5,
+          H * 0.5,
+          Math.max(W, H) * 0.85
+        );
+        bgGrad.addColorStop(0, '#2c1324');
+        bgGrad.addColorStop(0.38, '#1a0c18');
+        bgGrad.addColorStop(0.75, '#110710');
+        bgGrad.addColorStop(1, '#09040a');
+        ctx.fillStyle = bgGrad;
+        ctx.fillRect(0, 0, W, H);
+
+        // Soft warm rose aura behind the tulip
+        const auraX = W * 0.5 + (breeze * 220 + pointer.x * 34) * scale;
+        const auraY = H * 0.43 + pointer.y * 18 * scale;
+        const auraRadius = (230 + breath * 22 + pointer.proximity * 46) * scale * intro;
+        const auraGrad = ctx.createRadialGradient(auraX, auraY, 10, auraX, auraY, Math.max(1, auraRadius));
+        auraGrad.addColorStop(0, `rgba(255, 118, 162, ${0.22 + pointer.proximity * 0.1 + breath * 0.04})`);
+        auraGrad.addColorStop(0.42, `rgba(214, 58, 108, ${0.11 + pointer.proximity * 0.05})`);
+        auraGrad.addColorStop(0.75, 'rgba(130, 26, 68, 0.03)');
+        auraGrad.addColorStop(1, 'rgba(17, 7, 16, 0)');
+        ctx.fillStyle = auraGrad;
+        ctx.fillRect(0, 0, W, H);
+
+        // Subtle warm cursor light wash
+        if (pointer.smoothScreenX > -5000) {
+          const cursorAlpha = pointer.active ? 0.075 : 0.0;
+          if (cursorAlpha > 0.001) {
+            const cGrad = ctx.createRadialGradient(
+              pointer.smoothScreenX,
+              pointer.smoothScreenY,
+              0,
+              pointer.smoothScreenX,
+              pointer.smoothScreenY,
+              210 * scale
+            );
+            cGrad.addColorStop(0, `rgba(255, 195, 205, ${cursorAlpha})`);
+            cGrad.addColorStop(0.5, `rgba(255, 120, 160, ${cursorAlpha * 0.35})`);
+            cGrad.addColorStop(1, 'rgba(255, 120, 160, 0)');
+            ctx.fillStyle = cGrad;
+            ctx.fillRect(0, 0, W, H);
+          }
+        }
+
+        // 2. Background floating motes
+        for (let i = 0; i < motes.length; i++) {
+          const m = motes[i];
+          m.phase += m.speed;
+          m.x += m.vx + Math.sin(m.phase) * 0.16;
+          m.y += m.vy;
+
+          if (pointer.active) {
+            const dx = m.x - pointer.smoothScreenX;
+            const dy = m.y - pointer.smoothScreenY;
+            const dist = Math.hypot(dx, dy);
+            const influenceRadius = 140 * scale;
+            if (dist > 1 && dist < influenceRadius) {
+              const force = (1 - dist / influenceRadius) * 0.35;
+              m.x += (dx / dist) * force;
+              m.y += (dy / dist) * force;
+            }
+          }
+
+          if (m.y < -30 || m.x < -40 || m.x > W + 40) {
+            Object.assign(m, createMote(false));
+          }
+
+          if (m.depth < 0.65) {
+            const px = m.x + pointer.x * 18 * m.depth;
+            const py = m.y + pointer.y * 12 * m.depth;
+            const twinkle = 0.55 + 0.45 * Math.sin(m.phase * 1.4);
+            const alpha = m.baseAlpha * twinkle * intro;
+
+            const mg = ctx.createRadialGradient(px, py, 0, px, py, m.r * 3.2);
+            mg.addColorStop(0, `rgba(${m.hue.r}, ${m.hue.g}, ${m.hue.b}, ${alpha})`);
+            mg.addColorStop(0.45, `rgba(${m.hue.r}, ${m.hue.g}, ${m.hue.b}, ${alpha * 0.35})`);
+            mg.addColorStop(1, `rgba(${m.hue.r}, ${m.hue.g}, ${m.hue.b}, 0)`);
+            ctx.fillStyle = mg;
+            ctx.beginPath();
+            ctx.arc(px, py, m.r * 3.2, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+
+        // 3. Tulip stem geometry
+        const swayOffset = (breeze * 460 + pointer.x * 42) * scale;
+        const verticalShift = pointer.y * 16 * scale;
+
+        const p0 = { x: stemBaseX, y: stemBaseY };
+        const p3 = {
+          x: W * 0.5 + swayOffset,
+          y: H * 0.54 + verticalShift + (1 - intro) * 45 * scale
+        };
+        const p1 = {
+          x: stemBaseX - 24 * scale + swayOffset * 0.18,
+          y: stemBaseY - (stemBaseY - p3.y) * 0.36
+        };
+        const p2 = {
+          x: p3.x + 18 * scale - swayOffset * 0.25,
+          y: p3.y + (stemBaseY - p3.y) * 0.32
+        };
+
+        const leaf1Anchor = cubicPoint(p0, p1, p2, p3, 0.24);
+        drawLeaf({
+          baseX: leaf1Anchor.x - 2 * scale,
+          baseY: leaf1Anchor.y,
+          side: -1,
+          length: 255 * scale * (0.65 + 0.35 * intro),
+          width: 64 * scale,
+          angle: -0.22,
+          sway: breeze * 1.15 + pointer.x * 0.055,
+          highlightAmount: pointer.proximity
+        });
+
+        const stemSteps = 32;
+        const leftPts = [];
+        const rightPts = [];
+        for (let i = 0; i <= stemSteps; i++) {
+          const t = i / stemSteps;
+          const pt = cubicPoint(p0, p1, p2, p3, t);
+          const nextPt = cubicPoint(p0, p1, p2, p3, Math.min(1, t + 0.01));
+          const tx = nextPt.x - pt.x;
+          const ty = nextPt.y - pt.y;
+          const len = Math.hypot(tx, ty) || 1;
+          const nx = -ty / len;
+          const ny = tx / len;
+          const halfWidth = (9.5 - t * 3.8) * scale;
+          leftPts.push({ x: pt.x + nx * halfWidth, y: pt.y + ny * halfWidth });
+          rightPts.push({ x: pt.x - nx * halfWidth, y: pt.y - ny * halfWidth });
+        }
+
+        ctx.beginPath();
+        ctx.moveTo(leftPts[0].x, leftPts[0].y);
+        for (let i = 1; i <= stemSteps; i++) {
+          ctx.lineTo(leftPts[i].x, leftPts[i].y);
+        }
+        for (let i = stemSteps; i >= 0; i--) {
+          ctx.lineTo(rightPts[i].x, rightPts[i].y);
+        }
+        ctx.closePath();
+
+        const stemGrad = ctx.createLinearGradient(p0.x, p0.y, p3.x, p3.y);
+        stemGrad.addColorStop(0, '#13281f');
+        stemGrad.addColorStop(0.5, '#224a38');
+        stemGrad.addColorStop(0.88, '#346950');
+        stemGrad.addColorStop(1, '#4b7e62');
+        ctx.fillStyle = stemGrad;
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.moveTo(p0.x + 2 * scale, p0.y);
+        ctx.bezierCurveTo(p1.x + 2 * scale, p1.y, p2.x + 1.5 * scale, p2.y, p3.x + 1 * scale, p3.y);
+        ctx.strokeStyle = 'rgba(175, 225, 195, 0.14)';
+        ctx.lineWidth = 1.6 * scale;
+        ctx.stroke();
+
+        const leaf2Anchor = cubicPoint(p0, p1, p2, p3, 0.16);
+        drawLeaf({
+          baseX: leaf2Anchor.x + 2 * scale,
+          baseY: leaf2Anchor.y,
+          side: 1,
+          length: 285 * scale * (0.65 + 0.35 * intro),
+          width: 72 * scale,
+          angle: 0.24,
+          sway: breeze * 0.95 + pointer.x * 0.045,
+          highlightAmount: pointer.proximity
+        });
+
+        // 4. Tulip blossom
+        const headAngle = breeze * 1.4 + pointer.x * 0.11;
+        const openFactor = (0.35 + 0.65 * intro) + breath * 0.035 + pointer.proximity * 0.11;
+        const bloomScale = scale * (0.78 + 0.22 * intro);
+        const lightShift = pointer.x;
+        const glowBoost = 0.6 + breath * 0.25 + pointer.proximity * 0.55;
+
+        ctx.save();
+        ctx.translate(p3.x, p3.y + 6 * bloomScale);
+        ctx.rotate(headAngle);
+
+        const backParallaxX = -pointer.x * 4.5 * bloomScale;
+        const backParallaxY = -pointer.y * 3.0 * bloomScale;
+        const frontParallaxX = pointer.x * 3.5 * bloomScale;
+        const frontParallaxY = pointer.y * 2.5 * bloomScale;
+
+        drawPetal({
+          length: 238 * bloomScale,
+          width: 96 * bloomScale,
+          tilt: 0,
+          curve: 0,
+          baseOffsetX: backParallaxX,
+          baseOffsetY: backParallaxY - 4 * bloomScale,
+          colors: [
+            [0, '#4f0a22'],
+            [0.35, '#8f163e'],
+            [0.72, '#c92e60'],
+            [1, '#f0719a']
+          ],
+          rimColor: `rgba(255, 200, 220, ${0.22 + pointer.proximity * 0.12})`,
+          rimSide: 0,
+          veinAlpha: 0.05,
+          glowIntensity: glowBoost * 0.6
+        });
+
+        drawPetal({
+          length: 222 * bloomScale,
+          width: 86 * bloomScale,
+          tilt: -0.27 * openFactor,
+          curve: -0.22,
+          baseOffsetX: backParallaxX - 8 * bloomScale,
+          baseOffsetY: backParallaxY,
+          colors: [
+            [0, '#5a0c27'],
+            [0.36, '#9c1b47'],
+            [0.74, '#d9386a'],
+            [1, '#fa86ab']
+          ],
+          rimColor: `rgba(255, 210, 226, ${0.26 + Math.max(0, -lightShift) * 0.18})`,
+          rimSide: -1,
+          veinAlpha: 0.06,
+          glowIntensity: glowBoost * 0.7
+        });
+
+        drawPetal({
+          length: 222 * bloomScale,
+          width: 86 * bloomScale,
+          tilt: 0.27 * openFactor,
+          curve: 0.22,
+          baseOffsetX: backParallaxX + 8 * bloomScale,
+          baseOffsetY: backParallaxY,
+          colors: [
+            [0, '#5a0c27'],
+            [0.36, '#9c1b47'],
+            [0.74, '#d9386a'],
+            [1, '#fa86ab']
+          ],
+          rimColor: `rgba(255, 210, 226, ${0.26 + Math.max(0, lightShift) * 0.18})`,
+          rimSide: 1,
+          veinAlpha: 0.06,
+          glowIntensity: glowBoost * 0.7
+        });
+
+        const heartGlow = ctx.createRadialGradient(
+          0, -118 * bloomScale, 4 * bloomScale,
+          0, -118 * bloomScale, 115 * bloomScale
+        );
+        heartGlow.addColorStop(0, `rgba(255, 220, 195, ${0.38 * glowBoost})`);
+        heartGlow.addColorStop(0.45, `rgba(255, 115, 160, ${0.22 * glowBoost})`);
+        heartGlow.addColorStop(1, 'rgba(255, 80, 130, 0)');
+        ctx.fillStyle = heartGlow;
+        ctx.beginPath();
+        ctx.arc(0, -118 * bloomScale, 115 * bloomScale, 0, Math.PI * 2);
+        ctx.fill();
+
+        drawPetal({
+          length: 228 * bloomScale,
+          width: 98 * bloomScale,
+          tilt: -0.22 * openFactor,
+          curve: 0.16,
+          baseOffsetX: frontParallaxX - 10 * bloomScale,
+          baseOffsetY: frontParallaxY + 2 * bloomScale,
+          colors: [
+            [0, '#781034'],
+            [0.3, '#ba2254'],
+            [0.68, '#ec4d7f'],
+            [0.9, '#ff8eb3'],
+            [1, '#ffd4e3']
+          ],
+          rimColor: `rgba(255, 232, 240, ${0.38 + Math.max(0, -lightShift) * 0.25})`,
+          rimSide: -1,
+          veinAlpha: 0.08,
+          glowIntensity: glowBoost
+        });
+
+        drawPetal({
+          length: 228 * bloomScale,
+          width: 98 * bloomScale,
+          tilt: 0.22 * openFactor,
+          curve: -0.16,
+          baseOffsetX: frontParallaxX + 10 * bloomScale,
+          baseOffsetY: frontParallaxY + 2 * bloomScale,
+          colors: [
+            [0, '#781034'],
+            [0.3, '#ba2254'],
+            [0.68, '#ec4d7f'],
+            [0.9, '#ff8eb3'],
+            [1, '#ffd4e3']
+          ],
+          rimColor: `rgba(255, 232, 240, ${0.38 + Math.max(0, lightShift) * 0.25})`,
+          rimSide: 1,
+          veinAlpha: 0.08,
+          glowIntensity: glowBoost
+        });
+
+        drawPetal({
+          length: 218 * bloomScale,
+          width: 102 * bloomScale,
+          tilt: pointer.x * 0.025,
+          curve: pointer.x * 0.04,
+          baseOffsetX: frontParallaxX * 1.25,
+          baseOffsetY: frontParallaxY + 5 * bloomScale,
+          colors: [
+            [0, '#6e0d2e'],
+            [0.24, '#b31d4e'],
+            [0.6, '#eb467a'],
+            [0.86, '#ff89b0'],
+            [1, '#ffe0eb']
+          ],
+          rimColor: `rgba(255, 240, 246, ${0.42 + pointer.proximity * 0.22})`,
+          rimSide: 0,
+          veinAlpha: 0.09,
+          glowIntensity: glowBoost * 1.05
+        });
+
+        const calyxGrad = ctx.createRadialGradient(
+          frontParallaxX * 0.4, 2 * bloomScale, 2 * bloomScale,
+          frontParallaxX * 0.4, 2 * bloomScale, 26 * bloomScale
+        );
+        calyxGrad.addColorStop(0, 'rgba(65, 110, 82, 0.72)');
+        calyxGrad.addColorStop(0.55, 'rgba(98, 35, 62, 0.32)');
+        calyxGrad.addColorStop(1, 'rgba(98, 35, 62, 0)');
+        ctx.fillStyle = calyxGrad;
+        ctx.beginPath();
+        ctx.arc(frontParallaxX * 0.4, 2 * bloomScale, 26 * bloomScale, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.restore();
+
+        // 5. Foreground floating motes
+        for (let i = 0; i < motes.length; i++) {
+          const m = motes[i];
+          if (m.depth >= 0.65) {
+            const px = m.x + pointer.x * 32 * m.depth;
+            const py = m.y + pointer.y * 22 * m.depth;
+            const twinkle = 0.55 + 0.45 * Math.sin(m.phase * 1.4);
+            const alpha = m.baseAlpha * twinkle * intro;
+
+            const mg = ctx.createRadialGradient(px, py, 0, px, py, m.r * 3.8);
+            mg.addColorStop(0, `rgba(${m.hue.r}, ${m.hue.g}, ${m.hue.b}, ${alpha})`);
+            mg.addColorStop(0.4, `rgba(${m.hue.r}, ${m.hue.g}, ${m.hue.b}, ${alpha * 0.3})`);
+            mg.addColorStop(1, `rgba(${m.hue.r}, ${m.hue.g}, ${m.hue.b}, 0)`);
+            ctx.fillStyle = mg;
+            ctx.beginPath();
+            ctx.arc(px, py, m.r * 3.8, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+
+        // Subtle atmospheric vignette
+        const vig = ctx.createRadialGradient(
+          W * 0.5, H * 0.48, minDim * 0.28,
+          W * 0.5, H * 0.5, Math.max(W, H) * 0.78
+        );
+        vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
+        vig.addColorStop(1, 'rgba(5, 2, 7, 0.46)');
+        ctx.fillStyle = vig;
+        ctx.fillRect(0, 0, W, H);
+
+        requestAnimationFrame(render);
+      }
+
+      requestAnimationFrame(render);
+    })();
+  </script>
+</body>
+</html>
